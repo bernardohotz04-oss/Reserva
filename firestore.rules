@@ -1,0 +1,47 @@
+rules_version = '2';
+// Reserva — regras do Cloud Firestore.
+// Treinador: lê e escreve tudo dentro de trainers/{seu uid}.
+// Aluno: lê a própria ficha e as próprias sessões; cria sessões e só altera PSE, duração e observações.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function logado() { return request.auth != null; }
+    function ehTreinador(tid) { return logado() && request.auth.uid == tid; }
+    function alunoDoc(tid, sid) { return get(/databases/$(database)/documents/trainers/$(tid)/students/$(sid)); }
+    function ehAlunoVinculado(tid, sid) { return logado() && alunoDoc(tid, sid).data.uid == request.auth.uid; }
+    function soMudou(campos) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos); }
+
+    match /users/{uid} {
+      allow read, write: if logado() && request.auth.uid == uid;
+    }
+
+    match /invites/{codigo} {
+      allow get: if logado();
+      allow create: if logado() && request.resource.data.trainerId == request.auth.uid;
+      allow delete: if logado() && resource.data.trainerId == request.auth.uid;
+    }
+
+    match /trainers/{tid} {
+      allow read, write: if ehTreinador(tid);
+
+      match /students/{sid} {
+        allow read: if ehTreinador(tid) || (logado() && resource.data.uid == request.auth.uid);
+        allow create, delete: if ehTreinador(tid);
+        allow update: if ehTreinador(tid)
+          || (logado()
+              && resource.data.uid == null
+              && resource.data.inviteCode != null
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.claimCode == resource.data.inviteCode
+              && soMudou(['uid', 'claimCode', 'linkedAt', 'studentEmail']));
+
+        match /sessions/{sessao} {
+          allow read: if ehTreinador(tid) || ehAlunoVinculado(tid, sid);
+          allow create: if ehAlunoVinculado(tid, sid) && request.resource.data.authorUid == request.auth.uid;
+          allow update: if (ehTreinador(tid) && soMudou(['reviewed', 'decisions']))
+                        || (ehAlunoVinculado(tid, sid) && soMudou(['pse', 'pseAt', 'pseLagMin', 'notes', 'durMin']));
+          allow delete: if ehTreinador(tid) || ehAlunoVinculado(tid, sid);
+        }
+      }
+    }
+  }
+}
